@@ -35,7 +35,9 @@ use microsandbox_migration::{Migrator, MigratorTrait, schema_metadata};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 use tokio::sync::OnceCell;
 
-use super::{Backend, BackendKind, SandboxBackend, VolumeBackend};
+use super::{
+    Backend, BackendInfo, BackendKind, BackendSelectionSource, SandboxBackend, VolumeBackend,
+};
 use crate::{MicrosandboxError, MicrosandboxResult};
 use crate::{
     SandboxConfig,
@@ -55,6 +57,8 @@ use crate::{
 pub struct LocalBackend {
     config: Arc<LocalConfig>,
     db: OnceCell<DbPools>,
+    selection_source: BackendSelectionSource,
+    profile: Option<String>,
 }
 
 /// Fluent builder for [`LocalBackend`]. Construct via [`LocalBackend::builder`].
@@ -113,10 +117,20 @@ impl LocalBackend {
     /// `LocalBackend` instance, so callers never end up with two backends
     /// racing on the same SQLite file.
     pub fn lazy() -> Self {
+        Self::lazy_with_selection(BackendSelectionSource::Programmatic, None)
+    }
+
+    /// Construct a lazy local backend with resolver provenance attached.
+    pub(crate) fn lazy_with_selection(
+        selection_source: BackendSelectionSource,
+        profile: Option<String>,
+    ) -> Self {
         let config = Arc::new(load_persisted_config_or_default().unwrap_or_default());
         Self {
             config,
             db: OnceCell::new(),
+            selection_source,
+            profile,
         }
     }
 
@@ -339,6 +353,8 @@ impl LocalBackendBuilder {
         let backend = LocalBackend {
             config: Arc::new(config),
             db: OnceCell::new(),
+            selection_source: BackendSelectionSource::Programmatic,
+            profile: None,
         };
         let _ = backend.db().await?;
         Ok(backend)
@@ -472,6 +488,15 @@ impl MigrationLock {
 impl Backend for LocalBackend {
     fn kind(&self) -> BackendKind {
         BackendKind::Local
+    }
+
+    fn info(&self) -> BackendInfo {
+        BackendInfo {
+            kind: BackendKind::Local,
+            api_url: None,
+            source: self.selection_source,
+            profile: self.profile.clone(),
+        }
     }
 
     fn sandboxes(&self) -> &dyn SandboxBackend {
