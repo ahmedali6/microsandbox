@@ -31,18 +31,35 @@ See the commit for the full breakdown. In short:
 - `sdk/rust`, `sdk/go`: a new `update_network_policy`/`UpdateNetworkPolicy` method reaching
   that control request.
 
-## Verification status — be precise about this before relying on it
+## Verification status
 
-**Compile-verified, not integration-tested.** Every crate/feature combination this patch
-touches was checked with `cargo check` (workspace, all features, and each affected crate
-individually) and the Go SDK with `go build`/`go vet` — all clean, and `Cargo.lock` is
-untouched (no new dependencies). What was **not** done, because this patch was authored on
-macOS with no Linux/KVM host available: booting a real sandbox, calling
-`update_network_policy` against its live control socket, and confirming a subsequent
-connection actually observes the new policy while an in-flight one does not. That is the
-concrete next step before this should be considered production-ready or sent upstream —
-run the existing `crates/runtime` control-socket integration tests plus a manual
-create → connect → update → verify pass on a real Firecracker/KVM box.
+**Integration-tested against a real running sandbox, on macOS (HVF/libkrun).** Every
+crate/feature combination compiles clean (`cargo check`, workspace + all features + each
+affected crate individually) and the Go SDK builds/vets clean; `Cargo.lock` is untouched.
+
+Beyond that, `sdk/rust/tests/network_policy_live_update.rs` boots a real sandbox, confirms a
+boot-denied IP is blocked, calls `update_network_policy` against the running sandbox's live
+control socket (no restart), and confirms the same sandbox now reaches that IP — and the
+reverse (narrowing access on a running sandbox). Both tests pass individually:
+
+```
+MSB_PATH=$(pwd)/target/debug/msb MSB_LIBKRUNFW_PATH=~/.microsandbox/lib/libkrunfw.5.dylib \
+  MSB_TEST_ISOLATE_HOME=1 cargo test -p microsandbox --test network_policy_live_update \
+  -- --ignored --exact <test_name>
+```
+
+Two environment quirks to know about when running these locally:
+
+- **`MSB_PATH` must point at your rebuilt binary, and it must carry the hypervisor
+  entitlement.** `cargo build` output isn't signed; without
+  `codesign --force --sign - --entitlements msb-entitlements.plist target/debug/msb`, VM
+  creation fails with `VmSetup(VmCreate)`.
+- **Tests must run one-per-process** (e.g. `cargo nextest`, not installed in the environment
+  this was verified in) — running both tests in the same `libtest` process races on the
+  isolated home's sqlite db. This is a pre-existing limitation of `test-utils`'s isolation
+  helper, not something this patch introduced.
+
+Rules in the test use raw IPs (`Destination::Cidr`), not domains — see the known gap below.
 
 ## Known gap deliberately left for follow-up
 
@@ -59,6 +76,5 @@ call sites) applied to two more files.
 Not published; there is no crates.io/npm release of this branch. To use it, a Go project
 would point `go.mod` at this fork via a `replace` directive once the branch is pushed
 somewhere reachable, or vendor the patch directly. verkill's own integration (calling this
-from `internal/sandboxruntime`) is tracked as a separate, later step once the patch is
-verified on real hardware — see the `add-microsandbox-live-network-policy` OpenSpec change
-in the `verkill` repo.
+from `internal/sandboxruntime`) is tracked as a separate, later step — see the
+`add-microsandbox-live-network-policy` OpenSpec change in the `verkill` repo.
