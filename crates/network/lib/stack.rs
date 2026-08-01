@@ -249,22 +249,17 @@ pub fn smoltcp_poll_loop(
     // Gateway IPs must be on SharedState before any egress evaluation runs,
     // so `DestinationGroup::Host` rules can resolve to the right address.
     shared.set_gateway_ips(config.gateway.ipv4, config.gateway.ipv6);
-    // Boot-time snapshot for the two subsystems constructed once below (DNS
-    // interceptor, port publisher): they retain this Arc for the poll thread's
-    // lifetime, so — unlike the per-flow uses further down in this function,
-    // which reload from `network_policy` fresh — a live update does not yet
-    // reach domain-based DNS rules or published-port ingress rules. Converting
-    // those to hold `network_policy.clone()` (the handle) and `.load()` at
-    // their own evaluation points is tracked as follow-up work.
-    let boot_policy_snapshot = network_policy.load();
-
+    // The DNS interceptor and port publisher each take the live policy handle
+    // (not a boot snapshot) and `.load()` at their own evaluation points, so a
+    // running-sandbox policy update reaches domain-based DNS rules and
+    // published-port ingress too — matching the per-flow uses further down.
     let (mut dns_interceptor, dns_forwarder_handle) = DnsInterceptor::new(
         &mut sockets,
         dns_config,
         shared.clone(),
         &tokio_handle,
         gateway_ips,
-        boot_policy_snapshot.clone(),
+        network_policy.clone(),
         config.gateway,
         config.gateway_mac,
         config.guest_mac,
@@ -277,7 +272,7 @@ pub fn smoltcp_poll_loop(
         config.gateway.ipv6,
         config.gateway_mac,
         config.guest_mac,
-        boot_policy_snapshot.clone(),
+        network_policy.clone(),
         shared.clone(),
         &tokio_handle,
     );

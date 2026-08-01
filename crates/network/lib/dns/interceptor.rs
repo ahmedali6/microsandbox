@@ -26,7 +26,7 @@ use super::common::config::NormalizedDnsConfig;
 use super::forwarder::{DnsForwarder, DnsForwarderHandle};
 use super::proxies::udp::UdpProxy;
 use crate::config::DnsConfig;
-use crate::policy::NetworkPolicy;
+use crate::policy::NetworkPolicyHandle;
 use crate::shared::SharedState;
 use crate::stack::GatewayIps;
 
@@ -96,7 +96,7 @@ impl DnsInterceptor {
         shared: Arc<SharedState>,
         tokio_handle: &tokio::runtime::Handle,
         gateway_ips: Arc<HashSet<IpAddr>>,
-        network_policy: Arc<NetworkPolicy>,
+        network_policy: NetworkPolicyHandle,
         gateway: GatewayIps,
         gateway_mac: [u8; 6],
         guest_mac: [u8; 6],

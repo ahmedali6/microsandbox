@@ -23,7 +23,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
 use crate::config::{PortProtocol, PublishedPort};
-use crate::policy::{NetworkPolicy, Protocol};
+use crate::policy::{NetworkPolicyHandle, Protocol};
 use crate::shared::SharedState;
 use crate::udp_relay::{construct_udp_response, extract_udp_payload};
 
@@ -194,7 +194,7 @@ impl PortPublisher {
         gateway_ipv6: Option<Ipv6Addr>,
         gateway_mac: [u8; 6],
         guest_mac: [u8; 6],
-        policy: Arc<NetworkPolicy>,
+        policy: NetworkPolicyHandle,
         shared: Arc<SharedState>,
         tokio_handle: &tokio::runtime::Handle,
     ) -> Self {
@@ -421,7 +421,7 @@ impl PortPublisher {
         ephemeral_port: Arc<AtomicU16>,
         gateway_mac: [u8; 6],
         guest_mac: [u8; 6],
-        policy: Arc<NetworkPolicy>,
+        policy: NetworkPolicyHandle,
         shared: Arc<SharedState>,
         tokio_handle: &tokio::runtime::Handle,
     ) {
@@ -548,7 +548,7 @@ async fn tcp_listener_task(
     bind_addr: SocketAddr,
     guest_port: u16,
     inbound_tx: mpsc::Sender<InboundConnection>,
-    policy: Arc<NetworkPolicy>,
+    policy: NetworkPolicyHandle,
     shared: Arc<SharedState>,
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(bind_addr).await?;
@@ -557,8 +557,11 @@ async fn tcp_listener_task(
     loop {
         let (stream, peer) = listener.accept().await?;
 
-        // Policy gate: peer source IP and the guest's listening port.
-        let action = policy.evaluate_ingress(peer, guest_port, Protocol::Tcp, &shared);
+        // Policy gate: peer source IP and the guest's listening port. Loaded
+        // fresh per accept so a live policy update reaches ingress too.
+        let action = policy
+            .load()
+            .evaluate_ingress(peer, guest_port, Protocol::Tcp, &shared);
         if action.is_deny() {
             tracing::debug!(
                 peer = %peer,
@@ -590,7 +593,7 @@ async fn udp_listener_task(
     mut outbound_rx: mpsc::Receiver<PublishedUdpOutbound>,
     peers: Arc<Mutex<PublishedUdpPeers>>,
     ephemeral_port: Arc<AtomicU16>,
-    policy: Arc<NetworkPolicy>,
+    policy: NetworkPolicyHandle,
     shared: Arc<SharedState>,
     gateway_mac: EthernetAddress,
     guest_mac: EthernetAddress,
@@ -603,7 +606,10 @@ async fn udp_listener_task(
         tokio::select! {
             inbound = socket.recv_from(&mut buf) => {
                 let (n, peer) = inbound?;
-                let action = policy.evaluate_ingress(peer, guest_port, Protocol::Udp, &shared);
+                // Loaded fresh per datagram so a live policy update applies.
+                let action = policy
+                    .load()
+                    .evaluate_ingress(peer, guest_port, Protocol::Udp, &shared);
                 if action.is_deny() {
                     tracing::debug!(
                         peer = %peer,

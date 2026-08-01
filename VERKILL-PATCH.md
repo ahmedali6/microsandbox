@@ -38,9 +38,10 @@ crate/feature combination compiles clean (`cargo check`, workspace + all feature
 affected crate individually) and the Go SDK builds/vets clean; `Cargo.lock` is untouched.
 
 Beyond that, `sdk/rust/tests/network_policy_live_update.rs` boots a real sandbox, confirms a
-boot-denied IP is blocked, calls `update_network_policy` against the running sandbox's live
-control socket (no restart), and confirms the same sandbox now reaches that IP — and the
-reverse (narrowing access on a running sandbox). Both tests pass individually:
+boot-denied destination is blocked, calls `update_network_policy` against the running
+sandbox's live control socket (no restart), and confirms the same sandbox now reaches it — for
+IP/CIDR rules, for **domain rules** (the DNS-time case, see below), and the reverse (narrowing
+access on a running sandbox). All three tests pass individually:
 
 ```
 MSB_PATH=$(pwd)/target/debug/msb MSB_LIBKRUNFW_PATH=~/.microsandbox/lib/libkrunfw.5.dylib \
@@ -59,17 +60,21 @@ Two environment quirks to know about when running these locally:
   isolated home's sqlite db. This is a pre-existing limitation of `test-utils`'s isolation
   helper, not something this patch introduced.
 
-Rules in the test use raw IPs (`Destination::Cidr`), not domains — see the known gap below.
+## Coverage — all rule kinds are live
 
-## Known gap deliberately left for follow-up
+A live policy update reaches every evaluation path:
 
-`DnsInterceptor` and `PortPublisher` (domain-based DNS block/allow rules, and published-port
-ingress rules) are constructed once at poll-thread start and still hold a boot-time
-`Arc<NetworkPolicy>` snapshot — they were **not** converted to the handle in this pass. A
-live policy update reaches plain-TCP and TLS-intercepted egress (the primary case) but not
-yet DNS-based domain rules or ingress port-publish rules. Converting those is the same
-mechanical change (store the handle instead of a snapshot, `.load()` at their own evaluation
-call sites) applied to two more files.
+- **Plain-TCP and TLS-intercepted egress** — the proxy spawn points `.load()` per new
+  connection (the original pass).
+- **Domain-based DNS rules** — `DnsForwarder` (behind `DnsInterceptor`) now holds the
+  `NetworkPolicyHandle` and `.load()`s per query, so a live update that adds/removes a
+  `Domain`/`DomainSuffix` rule changes DNS-time resolution on the running sandbox.
+  `update_network_policy_takes_effect_on_domain_rules` verifies this end to end.
+- **Published-port ingress** — `PortPublisher`'s TCP/UDP listener tasks `.load()` per
+  accept/datagram before `evaluate_ingress`.
+
+The earlier boot-time-snapshot gap (DNS + ingress) is closed; the two subsystems take the
+handle from `smoltcp_poll_loop` instead of a frozen `Arc<NetworkPolicy>`.
 
 ## Using this fork
 

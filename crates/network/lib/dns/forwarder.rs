@@ -43,7 +43,7 @@ use super::common::config::NormalizedDnsConfig;
 use super::common::filter::{is_private_ipv4, is_private_ipv6};
 use super::common::transport::Transport;
 use super::nameserver::{read_host_dns_servers, resolve_nameservers};
-use crate::policy::{Action, DomainName, NetworkPolicy};
+use crate::policy::{Action, DomainName, NetworkPolicy, NetworkPolicyHandle};
 use crate::shared::{ResolvedHostnameFamily, SharedState};
 use crate::stack::GatewayIps;
 
@@ -93,9 +93,9 @@ pub(crate) struct DnsForwarder {
     /// the configured upstream; queries to other IPs go through the
     /// direct path subject to network egress policy.
     gateway_ips: Arc<HashSet<IpAddr>>,
-    /// Network policy. Direct-path queries consult this for outbound
-    /// permission to the chosen `@target` resolver IP.
-    network_policy: Arc<NetworkPolicy>,
+    /// Live network-policy handle. Each query `.load()`s a fresh snapshot
+    /// so a running-sandbox policy update reaches DNS-time enforcement too.
+    network_policy: NetworkPolicyHandle,
     /// Cross-thread network state. Used both for policy evaluation on
     /// the direct-upstream path (Domain rules may match the resolver IP
     /// if the guest resolved it) and for caching the resolved addresses
@@ -178,11 +178,15 @@ impl DnsForwarder {
         let domain = question.name().to_string();
         let domain = domain.trim_end_matches('.').to_owned();
 
+        // Snapshot the live policy once per query so DNS-deny and rebind
+        // checks below see one consistent view even after a live update.
+        let network_policy = self.network_policy.load();
+
         // Refuse queries denied by the network policy. DNS is evaluated
         // as egress over the guest-facing DNS transport, so deny-by-
         // default policies fail closed unless a rule allows the name or
         // the DNS protocol/port.
-        if decide_dns_action(&self.network_policy, &domain, transport).is_deny() {
+        if decide_dns_action(&network_policy, &domain, transport).is_deny() {
             tracing::debug!(domain = %domain, "DNS query denied by network policy");
             // NXDOMAIN, not REFUSED: stub resolvers (e.g. glibc) don't
             // fail-fast on REFUSED, so a denied lookup hangs the guest in a
@@ -251,7 +255,7 @@ impl DnsForwarder {
                     _ => None,
                 };
                 if private_addr.is_some_and(|addr| {
-                    !policy_allows_rebind_address(&self.network_policy, &self.shared, addr)
+                    !policy_allows_rebind_address(&network_policy, &self.shared, addr)
                 }) {
                     tracing::debug!(
                         domain = %domain,
@@ -311,7 +315,7 @@ impl DnsForwarder {
     ) -> UpstreamChoice {
         match decide_upstream(
             &self.gateway_ips,
-            &self.network_policy,
+            &self.network_policy.load(),
             &self.shared,
             original_dst,
             transport,
@@ -431,7 +435,7 @@ impl DnsForwarder {
         handle: &tokio::runtime::Handle,
         config: Arc<NormalizedDnsConfig>,
         gateway_ips: Arc<HashSet<IpAddr>>,
-        network_policy: Arc<NetworkPolicy>,
+        network_policy: NetworkPolicyHandle,
         shared: Arc<SharedState>,
         gateway: GatewayIps,
     ) -> DnsForwarderHandle {
@@ -455,7 +459,7 @@ impl DnsForwarder {
     async fn build(
         config: Arc<NormalizedDnsConfig>,
         gateway_ips: Arc<HashSet<IpAddr>>,
-        network_policy: Arc<NetworkPolicy>,
+        network_policy: NetworkPolicyHandle,
         shared: Arc<SharedState>,
         gateway: GatewayIps,
     ) -> Option<Arc<Self>> {
@@ -813,7 +817,9 @@ mod tests {
         Arc::new(DnsForwarder {
             configured,
             gateway_ips: Arc::new(HashSet::from([gateway_ip])),
-            network_policy: Arc::new(NetworkPolicy::from_profiles([NetworkProfile::Public])),
+            network_policy: NetworkPolicyHandle::new(NetworkPolicy::from_profiles([
+                NetworkProfile::Public,
+            ])),
             shared: Arc::new(SharedState::new(4)),
             gateway: GatewayIps {
                 ipv4: Some("10.0.0.1".parse().unwrap()),

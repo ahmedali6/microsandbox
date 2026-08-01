@@ -40,6 +40,16 @@ fn allow_ip_https(ip: &str) -> Rule {
     }
 }
 
+fn allow_domain_https(domain: &str) -> Rule {
+    Rule {
+        direction: Direction::Egress,
+        destination: Destination::Domain(domain.parse().expect("valid domain")),
+        protocols: vec![Protocol::Tcp],
+        ports: vec![PortRange::single(443)],
+        action: Action::Allow,
+    }
+}
+
 fn allow_domain_suffix_https(suffix: &str) -> Rule {
     Rule {
         direction: Direction::Egress,
@@ -170,6 +180,55 @@ async fn update_network_policy_takes_effect_on_running_sandbox() {
     assert!(
         reached_server(&allowed_after),
         "{IP_ALLOWED_AT_BOOT} should remain allowed after the update: got `{allowed_after}`"
+    );
+
+    stop_and_remove(name).await;
+}
+
+/// Domain-based rules go live too. This is the case the DNS-interceptor
+/// conversion unblocks: boot allows only cloudflare.com (so example.com fails
+/// to even resolve — DNS-time deny), then a live update adds example.com and
+/// the same running sandbox resolves + reaches it, no restart.
+#[msb_test]
+async fn update_network_policy_takes_effect_on_domain_rules() {
+    let name = "net-live-update-domain";
+    let initial = NetworkPolicy {
+        default_egress: Action::Deny,
+        default_ingress: Action::Allow,
+        rules: vec![allow_domain_https("cloudflare.com")],
+    };
+    let sb = setup_alpine(name, initial).await;
+
+    let cf_before = probe_https_with_retry(&sb, "cloudflare.com").await;
+    assert!(
+        reached_server(&cf_before),
+        "cloudflare.com should be allowed under the boot policy: got `{cf_before}`"
+    );
+    let ex_before = probe_https(&sb, "example.com").await;
+    assert!(
+        curl_failed(&ex_before),
+        "example.com should be denied (DNS-time) under the boot policy: got `{ex_before}`"
+    );
+
+    let updated = NetworkPolicy {
+        default_egress: Action::Deny,
+        default_ingress: Action::Allow,
+        rules: vec![
+            allow_domain_https("cloudflare.com"),
+            allow_domain_https("example.com"),
+        ],
+    };
+    let handle = Sandbox::get(name).await.expect("get handle for live update");
+    handle
+        .update_network_policy(updated)
+        .await
+        .expect("update_network_policy should succeed against a running sandbox");
+
+    let ex_after = probe_https_with_retry(&sb, "example.com").await;
+    assert!(
+        reached_server(&ex_after),
+        "example.com should resolve + be reachable after the live domain-rule update, on the \
+         same running sandbox (no restart): got `{ex_after}`"
     );
 
     stop_and_remove(name).await;
