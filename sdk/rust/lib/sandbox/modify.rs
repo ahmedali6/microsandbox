@@ -96,6 +96,13 @@ struct LiveControl {
 
     /// Secret rotation, removal, and allowed-host updates are served.
     secrets: bool,
+
+    /// Network policy replacement is served. Not yet consulted by the disposition
+    /// planner below (`update_network_policy` on `SandboxHandle` is a standalone
+    /// always-live-or-error op, not integrated into `.modify()`'s plan/apply flow);
+    /// discovered here so that integration is a data-already-available follow-up.
+    #[allow(dead_code)]
+    network_policy: bool,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -604,12 +611,14 @@ async fn live_control(name: &str, status: SandboxStatus) -> LiveControl {
         Ok(caps) => LiveControl {
             resize: caps.cpu_resize || caps.memory_resize,
             secrets: caps.secrets_update,
+            network_policy: caps.network_policy_update,
         },
         // Runtimes that predate the capabilities op served the socket only
-        // when they could resize; live secret ops did not exist yet.
+        // when they could resize; live secret and network-policy ops did not exist yet.
         Err(_) => LiveControl {
             resize: true,
             secrets: false,
+            network_policy: false,
         },
     }
 }
@@ -702,6 +711,27 @@ async fn control_secrets_update(
     changes: Vec<microsandbox_runtime::control::SecretLiveChange>,
 ) -> MicrosandboxResult<()> {
     let request = microsandbox_runtime::control::ControlRequest::SecretsUpdate { changes };
+    let mut line = serde_json::to_string(&request)?;
+    line.push('\n');
+    control_request(name, line).await?;
+    Ok(())
+}
+
+/// Replace the running sandbox's active network policy. Unlike CPU/memory/secret
+/// changes, this has no "requires restart" disposition — it either applies
+/// immediately (the runtime supports live network-policy control) or fails outright
+/// (`live update refused` from [`control_request`], e.g. on a runtime that predates
+/// this op or a sandbox with networking disabled). See
+/// `microsandbox_network::policy::handle::NetworkPolicyHandle` for what "immediately"
+/// means: future connections/queries are evaluated against it; already-established
+/// connections are unaffected.
+#[cfg(feature = "net")]
+pub(crate) async fn control_network_policy_update(
+    name: &str,
+    policy: microsandbox_network::policy::NetworkPolicy,
+) -> MicrosandboxResult<()> {
+    let policy = serde_json::to_value(policy)?;
+    let request = microsandbox_runtime::control::ControlRequest::NetworkPolicyUpdate { policy };
     let mut line = serde_json::to_string(&request)?;
     line.push('\n');
     control_request(name, line).await?;

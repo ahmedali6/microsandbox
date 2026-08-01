@@ -15,6 +15,7 @@ use msb_krun::backends::net::NetBackend;
 
 use crate::backend::SmoltcpBackend;
 use crate::config::NetworkConfig;
+use crate::policy::NetworkPolicyHandle;
 use crate::secrets::handle::SecretsHandle;
 use crate::shared::{DEFAULT_QUEUE_CAPACITY, SharedState};
 use crate::stack::{self, GatewayIps, PollLoopConfig};
@@ -62,6 +63,10 @@ pub struct SmoltcpNetwork {
 
     // Live-swappable secrets view shared with the poll loop and TLS state.
     secrets: SecretsHandle,
+
+    // Live-swappable network policy shared with the poll loop's proxy/DNS/publisher
+    // components. Backs live `updateSessionNetworkPolicy`; see policy::handle.
+    network_policy: NetworkPolicyHandle,
 }
 
 /// Handle for installing host-side termination behavior into the network stack.
@@ -148,6 +153,7 @@ impl SmoltcpNetwork {
         let backend = SmoltcpBackend::new(shared.clone());
 
         let secrets = SecretsHandle::new(config.secrets.clone());
+        let network_policy = NetworkPolicyHandle::new(config.policy.clone());
         let tls_state = if config.tls.enabled {
             Some(Arc::new(TlsState::new(config.tls.clone(), secrets.clone())))
         } else {
@@ -168,6 +174,7 @@ impl SmoltcpNetwork {
             gateway_ipv6,
             tls_state,
             secrets,
+            network_policy,
         }
     }
 
@@ -193,7 +200,7 @@ impl SmoltcpNetwork {
             guest_ipv6: self.guest_ipv6,
             mtu: self.mtu as usize,
         };
-        let network_policy = self.config.policy.clone();
+        let network_policy = self.network_policy.clone();
         let dns_config = self.config.dns.clone();
         let tls_state = self.tls_state.clone();
         let published_ports = self.config.ports.clone();
@@ -309,6 +316,12 @@ impl SmoltcpNetwork {
     /// updates without restarting the sandbox.
     pub fn secrets_handle(&self) -> SecretsHandle {
         self.secrets.clone()
+    }
+
+    /// Live-swappable view of the network policy. The runtime control socket uses it
+    /// to apply an egress/ingress policy update without restarting the sandbox.
+    pub fn network_policy_handle(&self) -> NetworkPolicyHandle {
+        self.network_policy.clone()
     }
 }
 

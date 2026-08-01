@@ -365,11 +365,18 @@ type NetworkSecretsHandle = microsandbox_network::secrets::handle::SecretsHandle
 #[cfg(not(feature = "net"))]
 type NetworkSecretsHandle = ();
 
+#[cfg(feature = "net")]
+type NetworkPolicyHandle = microsandbox_network::policy::NetworkPolicyHandle;
+
+#[cfg(not(feature = "net"))]
+type NetworkPolicyHandle = ();
+
 type VmBuildOutput = (
     msb_krun::Vm,
     Option<NetworkTerminationHandle>,
     Option<NetworkMetricsHandle>,
     Option<NetworkSecretsHandle>,
+    Option<NetworkPolicyHandle>,
     BindIdentityMapRegistration,
 );
 
@@ -676,6 +683,7 @@ fn run(config: Config) -> RuntimeResult<std::convert::Infallible> {
         _network_termination_handle,
         network_metrics_handle,
         _network_secrets_handle,
+        _network_policy_handle,
         bind_identity_map,
     ) = match build_result {
         Ok(vm) => vm,
@@ -716,7 +724,14 @@ fn run(config: Config) -> RuntimeResult<std::convert::Infallible> {
         let secrets = _network_secrets_handle.clone();
         #[cfg(not(feature = "net"))]
         let secrets: Option<()> = None;
-        if control.memory_resize_supported() || control.cpu_resize_supported() || secrets.is_some()
+        #[cfg(feature = "net")]
+        let network_policy = _network_policy_handle.clone();
+        #[cfg(not(feature = "net"))]
+        let network_policy: Option<()> = None;
+        if control.memory_resize_supported()
+            || control.cpu_resize_supported()
+            || secrets.is_some()
+            || network_policy.is_some()
         {
             let control_sock_path =
                 crate::control::control_socket_path_for(&config.agent_sock_path);
@@ -724,6 +739,8 @@ fn run(config: Config) -> RuntimeResult<std::convert::Infallible> {
                 vm: control,
                 #[cfg(feature = "net")]
                 secrets,
+                #[cfg(feature = "net")]
+                network_policy,
             };
             if let Err(e) =
                 crate::control::spawn_control_listener(control_sock_path.clone(), context)
@@ -1305,6 +1322,7 @@ fn build_vm(
     let mut network_termination_handle = None;
     let mut network_metrics_handle = None;
     let mut network_secrets_handle = None;
+    let mut network_policy_handle = None;
 
     // Network.
     #[cfg(feature = "net")]
@@ -1325,6 +1343,9 @@ fn build_vm(
         if !vm.network.secrets.secrets.is_empty() {
             network_secrets_handle = Some(network.secrets_handle());
         }
+        // Unlike secrets, every networked sandbox has an active policy (default or
+        // user-provided), so this handle is always captured when networking is on.
+        network_policy_handle = Some(network.network_policy_handle());
 
         network.start(tokio_handle.clone());
 
@@ -1407,6 +1428,7 @@ fn build_vm(
         network_termination_handle,
         network_metrics_handle,
         network_secrets_handle,
+        network_policy_handle,
         bind_identity_map,
     ))
 }

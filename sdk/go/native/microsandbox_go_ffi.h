@@ -128,6 +128,12 @@ char *msb_sandbox_handle_modify(uint64_t cancel_id,
                                 unsigned char *buf,
                                 uintptr_t buf_len);
 
+char *msb_sandbox_handle_update_network(uint64_t cancel_id,
+                                        const char *name,
+                                        const char *policy_json,
+                                        unsigned char *buf,
+                                        uintptr_t buf_len);
+
 char *msb_sandbox_close(uint64_t cancel_id, Handle handle, unsigned char *buf, uintptr_t buf_len);
 
 char *msb_sandbox_detach(uint64_t cancel_id, Handle handle, unsigned char *buf, uintptr_t buf_len);

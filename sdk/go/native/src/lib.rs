@@ -2530,6 +2530,40 @@ pub unsafe extern "C" fn msb_sandbox_handle_modify(
 }
 
 // ---------------------------------------------------------------------------
+// Sandbox — update network policy by name
+//
+// Replaces the running sandbox's active network policy without restarting
+// (verkill add-sandbox-api-full-parity: backs live `updateSessionNetworkPolicy`).
+// Fails outright — no "requires restart" fallback — if the runtime does not
+// expose live network-policy control.
+// Input: `policy_json` — NetworkPolicy's own JSON representation.
+// Output: {"ok":true}
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn msb_sandbox_handle_update_network(
+    cancel_id: u64,
+    name: *const c_char,
+    policy_json: *const c_char,
+    buf: *mut c_uchar,
+    buf_len: usize,
+) -> *mut c_char {
+    run_c(cancel_id, buf, buf_len, || {
+        let name = unsafe { cstr(name) }?;
+        let policy_json = unsafe { cstr(policy_json) }?;
+        let policy: microsandbox_network::policy::NetworkPolicy =
+            serde_json::from_str(&policy_json).map_err(|e| {
+                FfiError::invalid_argument(format!("invalid network policy JSON: {e}"))
+            })?;
+        Ok(Box::pin(async move {
+            let h = Sandbox::get(&name).await.map_err(FfiError::from)?;
+            h.update_network_policy(policy).await.map_err(FfiError::from)?;
+            Ok(r#"{"ok":true}"#.into())
+        }))
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Sandbox — close
 //
 // Drop the Rust-side Sandbox for this handle. This releases connections and,

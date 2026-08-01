@@ -6,6 +6,7 @@
 
 mod builder;
 pub mod destination;
+pub mod handle;
 mod name;
 mod types;
 
@@ -15,5 +16,6 @@ mod types;
 
 pub use builder::{BuildError, NetworkPolicyBuilder, RuleBuilder, RuleDestinationBuilder};
 pub use destination::*;
+pub use handle::NetworkPolicyHandle;
 pub use name::{DomainName, DomainNameError};
 pub use types::*;

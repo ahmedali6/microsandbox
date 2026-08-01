@@ -63,6 +63,24 @@ pub enum ControlRequest {
         /// Ordered changes to apply. The first failure aborts the batch.
         changes: Vec<SecretLiveChange>,
     },
+
+    /// Replace the sandbox's active network policy in the host network layer.
+    /// Takes effect for connections/queries evaluated after this request;
+    /// already-established connections are unaffected (verkill
+    /// add-sandbox-api-full-parity: backs live `updateSessionNetworkPolicy`).
+    ///
+    /// The payload is untyped JSON here (rather than
+    /// `microsandbox_network::policy::NetworkPolicy` directly) so this variant, like
+    /// `SecretsUpdate`, stays declared regardless of the `net` feature — a build without
+    /// it still recognizes the request and returns the same graceful
+    /// "not available" error `handle_network_policy_update` returns for `SecretsUpdate`,
+    /// instead of an opaque "unknown variant" deserialize failure. The feature-gated
+    /// handler deserializes it into a real `NetworkPolicy`.
+    NetworkPolicyUpdate {
+        /// The full replacement policy, as `NetworkPolicy`'s own JSON representation
+        /// (it is `Serialize`/`Deserialize`).
+        policy: serde_json::Value,
+    },
 }
 
 /// One live secret change carried by [`ControlRequest::SecretsUpdate`].
@@ -137,6 +155,9 @@ pub struct ControlCapabilities {
 
     /// Live secret rotation, removal, and allowed-host updates are available.
     pub secrets_update: bool,
+
+    /// Live network policy replacement is available.
+    pub network_policy_update: bool,
 }
 
 /// Memory sizing carried in [`ControlResponse`], all in MiB.
@@ -181,6 +202,13 @@ pub struct ControlContext {
     /// enabled and the sandbox booted with secrets.
     #[cfg(feature = "net")]
     pub secrets: Option<microsandbox_network::secrets::handle::SecretsHandle>,
+
+    /// Live network policy view of the sandbox's network stack, when networking is
+    /// enabled. Unlike `secrets` this is `Some` whenever networking is on — every
+    /// networked sandbox has an active policy (default or user-provided), not just
+    /// ones that opted into a particular feature.
+    #[cfg(feature = "net")]
+    pub network_policy: Option<microsandbox_network::policy::NetworkPolicyHandle>,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -192,6 +220,17 @@ impl ControlContext {
         #[cfg(feature = "net")]
         {
             self.secrets.is_some()
+        }
+        #[cfg(not(feature = "net"))]
+        {
+            false
+        }
+    }
+
+    fn network_policy_update_supported(&self) -> bool {
+        #[cfg(feature = "net")]
+        {
+            self.network_policy.is_some()
         }
         #[cfg(not(feature = "net"))]
         {
@@ -387,6 +426,7 @@ fn handle_request(request: ControlRequest, context: &ControlContext) -> ControlR
                 cpu_resize: control.cpu_resize_supported(),
                 memory_resize: control.memory_resize_supported(),
                 secrets_update: context.secrets_update_supported(),
+                network_policy_update: context.network_policy_update_supported(),
             }),
             ..Default::default()
         },
@@ -405,6 +445,9 @@ fn handle_request(request: ControlRequest, context: &ControlContext) -> ControlR
         }
         ControlRequest::CpuState => cpu(control.cpu_state()),
         ControlRequest::SecretsUpdate { changes } => handle_secrets_update(context, changes),
+        ControlRequest::NetworkPolicyUpdate { policy } => {
+            handle_network_policy_update(context, policy)
+        }
     }
 }
 
@@ -459,6 +502,51 @@ fn handle_secrets_update(
 fn handle_secrets_update(
     _context: &ControlContext,
     _changes: Vec<SecretLiveChange>,
+) -> ControlResponse {
+    ControlResponse {
+        ok: false,
+        error: Some("this runtime was built without network support".to_string()),
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "net")]
+fn handle_network_policy_update(
+    context: &ControlContext,
+    policy: serde_json::Value,
+) -> ControlResponse {
+    let Some(handle) = &context.network_policy else {
+        return ControlResponse {
+            ok: false,
+            error: Some(
+                "live network policy reconfiguration is not available for this sandbox"
+                    .to_string(),
+            ),
+            ..Default::default()
+        };
+    };
+    let policy: microsandbox_network::policy::NetworkPolicy = match serde_json::from_value(policy)
+    {
+        Ok(p) => p,
+        Err(e) => {
+            return ControlResponse {
+                ok: false,
+                error: Some(format!("invalid network policy: {e}")),
+                ..Default::default()
+            };
+        }
+    };
+    handle.update(policy);
+    ControlResponse {
+        ok: true,
+        ..Default::default()
+    }
+}
+
+#[cfg(not(feature = "net"))]
+fn handle_network_policy_update(
+    _context: &ControlContext,
+    _policy: serde_json::Value,
 ) -> ControlResponse {
     ControlResponse {
         ok: false,

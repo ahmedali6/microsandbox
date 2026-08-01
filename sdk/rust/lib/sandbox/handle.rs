@@ -447,6 +447,23 @@ impl SandboxHandle {
         self.connect().await?.touch().await
     }
 
+    /// Replace this running sandbox's active network policy without restarting.
+    ///
+    /// Connects to the runtime control socket and applies the new policy
+    /// immediately: connections and DNS queries evaluated after this call see it;
+    /// already-established connections keep the policy they started with. Returns
+    /// an error if the runtime does not expose live network-policy control (an
+    /// older runtime, or a sandbox with networking disabled) — there is no
+    /// "requires restart" fallback for this operation, unlike CPU/memory/secrets.
+    #[cfg(feature = "net")]
+    pub async fn update_network_policy(
+        &self,
+        policy: microsandbox_network::policy::NetworkPolicy,
+    ) -> MicrosandboxResult<()> {
+        self.require_running("update_network_policy")?;
+        super::modify::control_network_policy_update(&self.name, policy).await
+    }
+
     /// Snapshot this sandbox to a bare name under the default snapshots
     /// directory (`~/.microsandbox/snapshots/<name>/`).
     ///

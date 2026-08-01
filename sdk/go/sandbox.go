@@ -721,6 +721,24 @@ func (h *SandboxHandle) Snapshot(ctx context.Context, name string) (*SnapshotArt
 	return snapshotFromInfo(info), nil
 }
 
+// UpdateNetworkPolicy replaces this running sandbox's active network policy
+// without restarting (verkill add-sandbox-api-full-parity: backs live
+// `updateSessionNetworkPolicy`). Takes effect for connections/queries evaluated
+// after this call; already-established connections keep the policy they started
+// with. Returns an error if the runtime does not expose live network-policy
+// control — there is no "requires restart" fallback for this operation.
+//
+// policyJSON is the raw policy in `microsandbox_network::policy::NetworkPolicy`'s
+// own serde shape (default_egress/default_ingress + a rules array — see the
+// Rust crate's `crates/network/lib/policy/types.rs`), NOT the ergonomic
+// [NetworkConfig] type this SDK accepts at creation via [WithNetwork]. A
+// [NetworkConfig]-typed convenience wrapper — mirroring buildFFINetwork's
+// create-time translation — is a follow-up once that JSON-shape mapping is
+// verified end to end.
+func (h *SandboxHandle) UpdateNetworkPolicy(ctx context.Context, policyJSON string) error {
+	return wrapFFI(ffi.UpdateNetworkPolicyByName(ctx, h.name, policyJSON))
+}
+
 // ---------------------------------------------------------------------------
 // Live sandbox methods
 // ---------------------------------------------------------------------------
@@ -736,6 +754,13 @@ func (s *Sandbox) Stop(ctx context.Context, opts ...StopOption) error {
 // RequestStop requests graceful shutdown and returns once the request is sent.
 func (s *Sandbox) RequestStop(ctx context.Context) error {
 	return wrapFFI(s.inner.RequestStop(ctx))
+}
+
+// UpdateNetworkPolicy replaces this running sandbox's active network policy
+// without restarting. See [SandboxHandle.UpdateNetworkPolicy] for the JSON
+// shape policyJSON must carry and the operation's semantics.
+func (s *Sandbox) UpdateNetworkPolicy(ctx context.Context, policyJSON string) error {
+	return wrapFFI(ffi.UpdateNetworkPolicyByName(ctx, s.inner.Name(), policyJSON))
 }
 
 // Kill force-kills the sandbox and waits until stopped state is observed.

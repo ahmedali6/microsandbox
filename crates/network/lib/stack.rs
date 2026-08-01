@@ -30,7 +30,7 @@ use crate::dns::{
     proxies::{dot::DotProxy, tcp::DnsTcpProxy},
 };
 use crate::icmp_relay::IcmpRelay;
-use crate::policy::{EgressEvaluation, HostnameSource, NetworkPolicy, Protocol};
+use crate::policy::{EgressEvaluation, HostnameSource, NetworkPolicy, NetworkPolicyHandle, Protocol};
 use crate::proxy;
 use crate::publisher::PortPublisher;
 use crate::secrets::handle::SecretsHandle;
@@ -219,7 +219,7 @@ pub fn create_interface(device: &mut SmoltcpDevice, config: &PollLoopConfig) -> 
 pub fn smoltcp_poll_loop(
     shared: Arc<SharedState>,
     config: PollLoopConfig,
-    network_policy: NetworkPolicy,
+    network_policy: NetworkPolicyHandle,
     dns_config: DnsConfig,
     tls_state: Option<Arc<TlsState>>,
     published_ports: Vec<PublishedPort>,
@@ -249,7 +249,14 @@ pub fn smoltcp_poll_loop(
     // Gateway IPs must be on SharedState before any egress evaluation runs,
     // so `DestinationGroup::Host` rules can resolve to the right address.
     shared.set_gateway_ips(config.gateway.ipv4, config.gateway.ipv6);
-    let network_policy = Arc::new(network_policy);
+    // Boot-time snapshot for the two subsystems constructed once below (DNS
+    // interceptor, port publisher): they retain this Arc for the poll thread's
+    // lifetime, so — unlike the per-flow uses further down in this function,
+    // which reload from `network_policy` fresh — a live update does not yet
+    // reach domain-based DNS rules or published-port ingress rules. Converting
+    // those to hold `network_policy.clone()` (the handle) and `.load()` at
+    // their own evaluation points is tracked as follow-up work.
+    let boot_policy_snapshot = network_policy.load();
 
     let (mut dns_interceptor, dns_forwarder_handle) = DnsInterceptor::new(
         &mut sockets,
@@ -257,7 +264,7 @@ pub fn smoltcp_poll_loop(
         shared.clone(),
         &tokio_handle,
         gateway_ips,
-        network_policy.clone(),
+        boot_policy_snapshot.clone(),
         config.gateway,
         config.gateway_mac,
         config.guest_mac,
@@ -270,7 +277,7 @@ pub fn smoltcp_poll_loop(
         config.gateway.ipv6,
         config.gateway_mac,
         config.guest_mac,
-        network_policy.clone(),
+        boot_policy_snapshot.clone(),
         shared.clone(),
         &tokio_handle,
     );
@@ -326,7 +333,11 @@ pub fn smoltcp_poll_loop(
                 continue;
             }
 
-            if icmp_relay.relay_outbound_if_echo(frame, &config, &network_policy) {
+            // Loaded fresh per frame (an uncontended RwLock read + Arc clone) so a live
+            // network-policy update is observed on the next frame, not just the next
+            // sandbox boot. See policy::handle::NetworkPolicyHandle.
+            let policy = network_policy.load();
+            if icmp_relay.relay_outbound_if_echo(frame, &config, &policy) {
                 device.drop_staged_frame();
                 continue;
             }
@@ -365,7 +376,7 @@ pub fn smoltcp_poll_loop(
                         }
                         // Other: regular outbound — defer Domain rules to first-flight;
                         // accept unless an IP-layer rule denies.
-                        DnsPortType::Other => match network_policy.evaluate_egress_with_source(
+                        DnsPortType::Other => match policy.evaluate_egress_with_source(
                             dst,
                             Protocol::Tcp,
                             &shared,
@@ -389,7 +400,7 @@ pub fn smoltcp_poll_loop(
                         src,
                         dst,
                         &config,
-                        &network_policy,
+                        &policy,
                         &shared,
                         &mut port_publisher,
                         tls_state.as_deref(),
@@ -407,7 +418,7 @@ pub fn smoltcp_poll_loop(
                             now,
                             &mut sockets,
                             &config,
-                            &network_policy,
+                            &policy,
                             &shared,
                             &mut port_publisher,
                             tls_state.as_deref(),
@@ -427,7 +438,7 @@ pub fn smoltcp_poll_loop(
                             now,
                             &mut sockets,
                             &config,
-                            &network_policy,
+                            &policy,
                             &shared,
                             &mut port_publisher,
                             tls_state.as_deref(),
@@ -499,7 +510,9 @@ pub fn smoltcp_poll_loop(
                     conn.to_smoltcp,
                     shared.clone(),
                     tls_state.clone(),
-                    network_policy.clone(),
+                    // Fresh per connection, mirroring secrets.load() below, so a live
+                    // network-policy update applies to connections spawned afterwards.
+                    network_policy.load(),
                     conn.proxy_connect,
                 );
                 continue;
@@ -563,7 +576,9 @@ pub fn smoltcp_poll_loop(
                 conn.from_smoltcp,
                 conn.to_smoltcp,
                 shared.clone(),
-                network_policy.clone(),
+                // Load the current snapshot per connection so a live network-policy
+                // update applies to traffic the guest starts afterwards.
+                network_policy.load(),
                 // Load the current snapshot per connection so live secret
                 // updates apply to traffic the guest starts afterwards.
                 secrets.load(),

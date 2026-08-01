@@ -116,6 +116,7 @@ typedef char *(*msb_sandbox_handle_wait_until_stopped_fn)(uint64_t cancel_id, co
 typedef char *(*msb_sandbox_handle_ping_fn)(uint64_t cancel_id, const char *name, uint8_t *buf, size_t buf_len);
 typedef char *(*msb_sandbox_handle_touch_fn)(uint64_t cancel_id, const char *name, uint8_t *buf, size_t buf_len);
 typedef char *(*msb_sandbox_handle_modify_fn)(uint64_t cancel_id, const char *name, const char *opts_json, uint8_t *buf, size_t buf_len);
+typedef char *(*msb_sandbox_handle_update_network_fn)(uint64_t cancel_id, const char *name, const char *policy_json, uint8_t *buf, size_t buf_len);
 typedef char *(*msb_sandbox_close_fn)(uint64_t cancel_id, uint64_t handle, uint8_t *buf, size_t buf_len);
 typedef char *(*msb_sandbox_detach_fn)(uint64_t cancel_id, uint64_t handle, uint8_t *buf, size_t buf_len);
 typedef char *(*msb_sandbox_stop_fn)(uint64_t cancel_id, uint64_t handle, uint64_t timeout_ms, uint8_t *buf, size_t buf_len);
@@ -259,6 +260,7 @@ static msb_sandbox_handle_wait_until_stopped_fn ptr_msb_sandbox_handle_wait_unti
 static msb_sandbox_handle_ping_fn ptr_msb_sandbox_handle_ping = NULL;
 static msb_sandbox_handle_touch_fn ptr_msb_sandbox_handle_touch = NULL;
 static msb_sandbox_handle_modify_fn ptr_msb_sandbox_handle_modify = NULL;
+static msb_sandbox_handle_update_network_fn ptr_msb_sandbox_handle_update_network = NULL;
 static msb_sandbox_close_fn      ptr_msb_sandbox_close      = NULL;
 static msb_sandbox_detach_fn     ptr_msb_sandbox_detach     = NULL;
 static msb_sandbox_stop_fn       ptr_msb_sandbox_stop       = NULL;
@@ -420,6 +422,7 @@ const char *load_microsandbox(const char *path) {
 	RESOLVE(msb_sandbox_handle_ping);
 	RESOLVE(msb_sandbox_handle_touch);
 	RESOLVE(msb_sandbox_handle_modify);
+	RESOLVE(msb_sandbox_handle_update_network);
 	RESOLVE(msb_sandbox_close);
 	RESOLVE(msb_sandbox_detach);
 	RESOLVE(msb_sandbox_stop);
@@ -596,6 +599,9 @@ char *call_msb_sandbox_handle_touch(uint64_t cancel_id, const char *name, uint8_
 }
 char *call_msb_sandbox_handle_modify(uint64_t cancel_id, const char *name, const char *opts_json, uint8_t *buf, size_t buf_len) {
 	return ptr_msb_sandbox_handle_modify ? ptr_msb_sandbox_handle_modify(cancel_id, name, opts_json, buf, buf_len) : NULL;
+}
+char *call_msb_sandbox_handle_update_network(uint64_t cancel_id, const char *name, const char *policy_json, uint8_t *buf, size_t buf_len) {
+	return ptr_msb_sandbox_handle_update_network ? ptr_msb_sandbox_handle_update_network(cancel_id, name, policy_json, buf, buf_len) : NULL;
 }
 char *call_msb_sandbox_close(uint64_t cancel_id, uint64_t handle, uint8_t *buf, size_t buf_len) {
 	return ptr_msb_sandbox_close ? ptr_msb_sandbox_close(cancel_id, handle, buf, buf_len) : NULL;
@@ -2043,6 +2049,25 @@ func ModifySandboxByName(ctx context.Context, name, optsJSON string) (string, er
 	return call(ctx, func(cancelID C.uint64_t, buf *C.uint8_t, bufLen C.size_t) *C.char {
 		return C.call_msb_sandbox_handle_modify(cancelID, cName, cOpts, buf, bufLen)
 	})
+}
+
+// UpdateNetworkPolicyByName replaces the running sandbox's active network policy
+// without restarting (verkill add-sandbox-api-full-parity: backs live
+// `updateSessionNetworkPolicy`). policyJSON is the network policy's own JSON
+// representation. Fails outright — no "requires restart" fallback — if the
+// runtime does not expose live network-policy control.
+func UpdateNetworkPolicyByName(ctx context.Context, name, policyJSON string) error {
+	if err := ensureLoaded(); err != nil {
+		return err
+	}
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	cPolicy := C.CString(policyJSON)
+	defer C.free(unsafe.Pointer(cPolicy))
+	_, err := call(ctx, func(cancelID C.uint64_t, buf *C.uint8_t, bufLen C.size_t) *C.char {
+		return C.call_msb_sandbox_handle_update_network(cancelID, cName, cPolicy, buf, bufLen)
+	})
+	return err
 }
 
 // OwnsLifecycle reports whether this handle owns the sandbox VM lifecycle.
