@@ -51,3 +51,38 @@ impl NetworkPolicyHandle {
         *guard = Arc::new(policy);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{Action, Destination, Direction};
+
+    /// Cross-language contract pin: the exact JSON verkill's Go runtime emits for
+    /// a `custom` policy (see apps/core-v2 sandboxruntime/netpolicy_test.go) must
+    /// deserialize into the NetworkPolicy this control op applies. If this breaks,
+    /// the Go translator and this serde shape have drifted apart.
+    #[test]
+    fn deserializes_verkill_go_custom_policy_json() {
+        let json = r#"{"default_egress":"deny","default_ingress":"allow","rules":[
+            {"direction":"egress","destination":{"cidr":"10.0.0.0/8"},"protocols":["tcp"],"ports":[{"start":443,"end":443}],"action":"deny"},
+            {"direction":"egress","destination":{"cidr":"1.1.1.1/32"},"protocols":["tcp"],"ports":[{"start":443,"end":443}],"action":"allow"},
+            {"direction":"egress","destination":{"domain_suffix":"npmjs.org"},"protocols":["tcp"],"ports":[{"start":443,"end":443}],"action":"allow"},
+            {"direction":"egress","destination":{"domain":"api.github.com"},"protocols":["tcp"],"ports":[{"start":443,"end":443}],"action":"allow"}
+        ]}"#;
+        let policy: NetworkPolicy = serde_json::from_str(json).expect("valid NetworkPolicy JSON");
+
+        assert_eq!(policy.default_egress, Action::Deny);
+        assert_eq!(policy.default_ingress, Action::Allow);
+        assert_eq!(policy.rules.len(), 4);
+
+        // Deny precedes allows.
+        assert_eq!(policy.rules[0].action, Action::Deny);
+        assert!(matches!(policy.rules[0].destination, Destination::Cidr(_)));
+        for r in &policy.rules {
+            assert_eq!(r.direction, Direction::Egress);
+        }
+        assert!(matches!(policy.rules[1].destination, Destination::Cidr(_)));
+        assert!(matches!(&policy.rules[2].destination, Destination::DomainSuffix(n) if n.as_str() == "npmjs.org"));
+        assert!(matches!(&policy.rules[3].destination, Destination::Domain(n) if n.as_str() == "api.github.com"));
+    }
+}
