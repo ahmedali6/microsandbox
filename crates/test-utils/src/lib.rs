@@ -53,17 +53,27 @@ pub fn init_isolated_home() -> IsolatedHome {
         return IsolatedHome(None);
     }
 
-    let real_home = real_home_dir();
-    let real_msb_path = real_home
-        .join(".microsandbox")
-        .join("bin")
-        .join(msb_binary_name());
-    if !real_msb_path.exists() {
-        panic!(
-            "required msb binary missing for isolated home: {}",
-            real_msb_path.display()
-        );
-    }
+    // Respect a caller-provided `MSB_PATH` (e.g. a locally rebuilt binary
+    // under test) instead of clobbering it with the installed one below —
+    // this helper only needs to supply a default when the caller hasn't
+    // already chosen a binary.
+    let caller_msb_path = std::env::var_os("MSB_PATH").map(PathBuf::from);
+    let real_msb_path = match caller_msb_path {
+        Some(path) => path,
+        None => {
+            let path = real_home_dir()
+                .join(".microsandbox")
+                .join("bin")
+                .join(msb_binary_name());
+            if !path.exists() {
+                panic!(
+                    "required msb binary missing for isolated home: {}",
+                    path.display()
+                );
+            }
+            path
+        }
+    };
 
     // Keep Unix temp roots short because agent sockets use filesystem paths
     // there. Windows agent IPC uses named pipes, so the platform temp
